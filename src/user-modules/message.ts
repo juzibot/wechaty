@@ -1608,6 +1608,20 @@ class MessageMixin extends MixinBase implements SayableSayer {
     return new this.wechaty.ConsultCard(consultCardPayload)
   }
 
+  public async toQuestionList (): Promise<PUPPET.payloads.QuestionList> {
+    this.log.verbose('Message', 'toQuestionList()')
+
+    if (!this.payload) {
+      throw new Error('no payload')
+    }
+
+    if (this.type() !== PUPPET.types.Message.QuestionList) {
+      throw new Error('message not a QuestionList')
+    }
+
+    return this.wechaty.puppet.messageQuestionList(this.id)
+  }
+
   public async toPremiumOnlineAppointmentCard (): Promise<PremiumOnlineAppointmentCardInterface> {
     this.log.verbose('Message', 'toPremiumOnlineAppointmentCard()')
 
