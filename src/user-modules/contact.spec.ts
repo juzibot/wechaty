@@ -302,6 +302,92 @@ test('findAllIter() skips ids missing from payloadMap', async t => {
   await wechaty.stop()
 })
 
+test('Contact.find({id}) dedupes concurrent ready() into one contactPayload', async t => {
+  const EXPECTED_CONTACT_ID   = 'dedupe-contact-id'
+  const EXPECTED_CONTACT_NAME = 'dedupe-contact'
+  const TOTAL                 = 100
+
+  const sandbox = sinon.createSandbox()
+
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  const contactPayloadSpy = sandbox.stub(puppet, 'contactPayload').callsFake(async (contactId: string) => {
+    await new Promise(resolve => setImmediate(resolve))
+    return {
+      id: contactId,
+      name: EXPECTED_CONTACT_NAME,
+    } as PUPPET.payloads.Contact
+  })
+
+  const contactList = await Promise.all(
+    Array.from({ length: TOTAL }, () => wechaty.Contact.find({ id: EXPECTED_CONTACT_ID })),
+  )
+
+  t.equal(contactList.length, TOTAL, `should resolve all ${TOTAL} find() calls`)
+  t.ok(contactList.every(contact => contact && contact.id === EXPECTED_CONTACT_ID), 'should return the same contact for every call')
+  t.equal(contactList[0]!.name(), EXPECTED_CONTACT_NAME, 'should load payload')
+  t.equal(contactPayloadSpy.withArgs(EXPECTED_CONTACT_ID).callCount, 1, 'should call contactPayload once')
+
+  await wechaty.stop()
+})
+
+test('Contact.find({id}) retries contactPayload after a failed load', async t => {
+  const EXPECTED_CONTACT_ID   = 'retry-contact-id'
+  const EXPECTED_CONTACT_NAME = 'retry-contact'
+
+  const sandbox = sinon.createSandbox()
+
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+
+  wechaty.on('error', () => {})
+
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  let targetCallCount = 0
+  const contactPayloadStub = sandbox.stub(puppet, 'contactPayload').callsFake(async (contactId: string) => {
+    if (contactId !== EXPECTED_CONTACT_ID) {
+      return { id: contactId, name: contactId } as PUPPET.payloads.Contact
+    }
+
+    targetCallCount++
+    if (targetCallCount === 1) {
+      throw new Error('contactPayload failed')
+    }
+
+    await new Promise(resolve => setImmediate(resolve))
+    return {
+      id: contactId,
+      name: EXPECTED_CONTACT_NAME,
+    } as PUPPET.payloads.Contact
+  })
+
+  const first = await wechaty.Contact.find({ id: EXPECTED_CONTACT_ID })
+  t.equal(first, undefined, 'should return undefined when the first load fails')
+
+  const second = await wechaty.Contact.find({ id: EXPECTED_CONTACT_ID })
+  if (!second) {
+    throw new Error('should find the contact after retry')
+  }
+  t.equal(second.name(), EXPECTED_CONTACT_NAME, 'should load payload on retry')
+  t.equal(
+    contactPayloadStub.withArgs(EXPECTED_CONTACT_ID).callCount,
+    2,
+    'should issue a fresh contactPayload on retry',
+  )
+
+  await wechaty.stop()
+})
+
 test('ProtectedProperties', async t => {
   type NotExistInWechaty = Exclude<ContactProtectedProperty, keyof ContactImpl>
   type NotExistTest = NotExistInWechaty extends never ? true : false
