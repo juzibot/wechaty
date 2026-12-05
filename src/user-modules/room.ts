@@ -380,6 +380,8 @@ class RoomMixin extends MixinBase implements SayableSayer {
    */
   payload?: PUPPET.payloads.Room
 
+  private readyPromise? : Promise<void>
+
   /**
    * @hideconstructor
    * @property {string}  id - Room id.
@@ -444,10 +446,29 @@ class RoomMixin extends MixinBase implements SayableSayer {
   ): Promise<void> {
     this.log.silly('Room', 'ready()')
 
-    if (!forceSync && this.isReady()) {
-      return
+    if (!forceSync) {
+      if (this.readyPromise) {
+        return this.readyPromise
+      }
+
+      if (this.isReady()) {
+        return
+      }
     }
 
+    const readyPromise = this.loadPayload()
+    this.readyPromise = readyPromise
+
+    try {
+      await readyPromise
+    } finally {
+      if (this.readyPromise === readyPromise) {
+        this.readyPromise = undefined
+      }
+    }
+  }
+
+  private async loadPayload (): Promise<void> {
     this.payload = await this.wechaty.puppet.roomPayload(this.id)
 
     /**

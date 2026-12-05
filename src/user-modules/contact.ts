@@ -356,6 +356,8 @@ class ContactMixin extends MixinBase implements SayableSayer {
    */
   payload?: PUPPET.payloads.Contact
 
+  private readyPromise? : Promise<void>
+
   /**
    * @hideconstructor
    */
@@ -896,11 +898,30 @@ class ContactMixin extends MixinBase implements SayableSayer {
   ): Promise<void> {
     this.log.silly('Contact', 'ready() @ %s with id="%s"', this.wechaty.puppet, this.id)
 
-    if (!forceSync && this.isReady()) { // already ready
-      this.log.silly('Contact', 'ready() isReady() true')
-      return
+    if (!forceSync) {
+      if (this.readyPromise) {
+        return this.readyPromise
+      }
+
+      if (this.isReady()) { // already ready
+        this.log.silly('Contact', 'ready() isReady() true')
+        return
+      }
     }
 
+    const readyPromise = this.loadPayload()
+    this.readyPromise = readyPromise
+
+    try {
+      await readyPromise
+    } finally {
+      if (this.readyPromise === readyPromise) {
+        this.readyPromise = undefined
+      }
+    }
+  }
+
+  private async loadPayload (): Promise<void> {
     try {
       this.payload = await this.wechaty.puppet.contactPayload(this.id)
       // this.log.silly('Contact', `ready() this.wechaty.puppet.contactPayload(%s) resolved`, this)
