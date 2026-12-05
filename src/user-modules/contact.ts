@@ -898,15 +898,18 @@ class ContactMixin extends MixinBase implements SayableSayer {
   ): Promise<void> {
     this.log.silly('Contact', 'ready() @ %s with id="%s"', this.wechaty.puppet, this.id)
 
-    if (!forceSync) {
-      if (this.readyPromise) {
-        return this.readyPromise
-      }
+    if (forceSync) {
+      await this.loadPayload()
+      return
+    }
 
-      if (this.isReady()) { // already ready
-        this.log.silly('Contact', 'ready() isReady() true')
-        return
-      }
+    if (this.readyPromise) {
+      return this.readyPromise
+    }
+
+    if (this.isReady()) { // already ready
+      this.log.silly('Contact', 'ready() isReady() true')
+      return
     }
 
     const readyPromise = this.loadPayload()

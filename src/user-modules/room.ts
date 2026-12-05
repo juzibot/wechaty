@@ -446,14 +446,17 @@ class RoomMixin extends MixinBase implements SayableSayer {
   ): Promise<void> {
     this.log.silly('Room', 'ready()')
 
-    if (!forceSync) {
-      if (this.readyPromise) {
-        return this.readyPromise
-      }
+    if (forceSync) {
+      await this.loadPayload()
+      return
+    }
 
-      if (this.isReady()) {
-        return
-      }
+    if (this.readyPromise) {
+      return this.readyPromise
+    }
+
+    if (this.isReady()) {
+      return
     }
 
     const readyPromise = this.loadPayload()

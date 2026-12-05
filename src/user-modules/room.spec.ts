@@ -538,64 +538,106 @@ test('Room.find({id}) retries roomPayload after a failed load', async t => {
   await wechaty.stop()
 })
 
-test('Room.ready(true) does not merge with normal loads and keeps the latest in-flight load', async t => {
+test('Room.ready(true) does not merge with normal loads', async t => {
   const EXPECTED_ROOM_ID = 'force-room-id'
 
-  const defer = <T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (reason: Error) => void } => {
+  const defer = <T>(): { promise: Promise<T>, resolve: (value: T) => void } => {
     let resolveFn!: (value: T) => void
-    let rejectFn!: (reason: Error) => void
-    const promise = new Promise<T>((resolve, reject) => {
+    const promise = new Promise<T>(resolve => {
       resolveFn = resolve
-      rejectFn = reject
     })
-    return { promise, resolve: resolveFn, reject: rejectFn }
+    return { promise, resolve: resolveFn }
   }
-  const firstPayload  = defer<PUPPET.payloads.Room>()
-  const secondPayload = defer<PUPPET.payloads.Room>()
+  const normalPayload = defer<PUPPET.payloads.Room>()
+  const forcedPayload = defer<PUPPET.payloads.Room>()
 
   const sandbox = sinon.createSandbox()
-
   const puppet = new PuppetMock() as any
   const wechaty = WechatyBuilder.build({ puppet })
-
   await wechaty.start()
 
   const roomPayloadStub = sandbox.stub(puppet, 'roomPayload')
-  roomPayloadStub.onFirstCall().returns(firstPayload.promise)
-  roomPayloadStub.onSecondCall().returns(secondPayload.promise)
+  roomPayloadStub.onFirstCall().returns(normalPayload.promise)
+  roomPayloadStub.onSecondCall().returns(forcedPayload.promise)
   sandbox.stub(puppet, 'roomMemberList').resolves([])
 
   const room = (wechaty.Room as any).load(EXPECTED_ROOM_ID) as RoomImpl
+  const normalReady = room.ready()
+  const forcedReady = room.ready(true)
+  t.equal(roomPayloadStub.callCount, 2, 'forced ready should issue an independent roomPayload')
 
-  const firstReady = room.ready(true)
-  t.equal(roomPayloadStub.callCount, 1, 'forced ready should issue a fresh roomPayload immediately')
+  normalPayload.resolve({
+    id: EXPECTED_ROOM_ID,
+    topic: 'normal-topic',
+    memberIdList: [] as string[],
+    adminIdList: [] as string[],
+  } as PUPPET.payloads.Room)
+  await normalReady
 
-  const joinedReady = room.ready()
-  t.equal(roomPayloadStub.callCount, 1, 'normal ready should wait for the forced in-flight load')
-
-  firstReady.catch(() => {})
-  joinedReady.catch(() => {})
-
-  const secondReady = room.ready(true)
-  t.equal(roomPayloadStub.callCount, 2, 'concurrent forced ready calls should not merge')
-
-  firstPayload.reject(new Error('first load failed'))
-  await new Promise(resolve => setImmediate(resolve))
-
-  const afterFailureReady = room.ready()
-  t.equal(roomPayloadStub.callCount, 2, 'the failed load must not clear the newer in-flight load')
-
-  secondPayload.resolve({
+  forcedPayload.resolve({
     id: EXPECTED_ROOM_ID,
     topic: 'forced-topic',
     memberIdList: [] as string[],
     adminIdList: [] as string[],
   } as PUPPET.payloads.Room)
-  await Promise.all([ secondReady, afterFailureReady ])
+  await forcedReady
 
-  t.equal(await room.topic(), 'forced-topic', 'should end up with the latest forced payload')
-
+  t.equal(await room.topic(), 'forced-topic', 'should finish the forced load')
   await wechaty.stop()
+})
+
+test('Room.find returns a ready room without waiting for a failed forced refresh', async t => {
+  const EXPECTED_ROOM_ID = 'cached-force-room-id'
+  let rejectForced!: (reason: Error) => void
+  const forcedPayload = new Promise<PUPPET.payloads.Room>((_resolve, reject) => {
+    rejectForced = reject
+  })
+
+  const sandbox = sinon.createSandbox()
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+  const errorSpy = sinon.spy()
+  wechaty.on('error', errorSpy)
+  t.teardown(() => wechaty.stop())
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  const roomPayloadStub = sandbox.stub(puppet, 'roomPayload')
+  roomPayloadStub.onFirstCall().resolves({
+    id: EXPECTED_ROOM_ID,
+    topic: 'cached-topic',
+    memberIdList: [] as string[],
+    adminIdList: [] as string[],
+  } as PUPPET.payloads.Room)
+  roomPayloadStub.onSecondCall().returns(forcedPayload)
+  sandbox.stub(puppet, 'roomMemberList').resolves([])
+
+  const initialRoom = await wechaty.Room.find({ id: EXPECTED_ROOM_ID })
+  if (!initialRoom) {
+    throw new Error('should load the initial room')
+  }
+
+  const forcedReady = (initialRoom as RoomImpl).ready(true)
+  const forcedResult = forcedReady.then(() => undefined, error => error as Error)
+  t.equal(roomPayloadStub.callCount, 2, 'forced refresh should start immediately')
+
+  const timeout = new Promise<never>((_resolve, reject) => {
+    setImmediate(() => reject(new Error('cached Room.find should not wait for forced refresh')))
+  })
+  const cachedRoom = await Promise.race([
+    wechaty.Room.find({ id: EXPECTED_ROOM_ID }),
+    timeout,
+  ])
+
+  t.equal(cachedRoom, initialRoom, 'should return the cached room immediately')
+  t.equal(errorSpy.callCount, 0, 'cached find should not emit an error')
+  t.equal(roomPayloadStub.callCount, 2, 'cached find should not issue another request')
+
+  rejectForced(new Error('forced refresh failed'))
+  const forcedError = await forcedResult
+  t.equal(forcedError?.message, 'forced refresh failed', 'should propagate the forced refresh failure')
 })
 
 test('ProtectedProperties', async t => {
