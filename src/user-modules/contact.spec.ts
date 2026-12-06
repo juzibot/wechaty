@@ -302,6 +302,186 @@ test('findAllIter() skips ids missing from payloadMap', async t => {
   await wechaty.stop()
 })
 
+test('Contact.find({id}) dedupes concurrent ready() into one contactPayload', async t => {
+  const EXPECTED_CONTACT_ID   = 'dedupe-contact-id'
+  const EXPECTED_CONTACT_NAME = 'dedupe-contact'
+  const TOTAL                 = 100
+
+  const sandbox = sinon.createSandbox()
+
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  const contactPayloadSpy = sandbox.stub(puppet, 'contactPayload').callsFake(async (contactId: string) => {
+    await new Promise(resolve => setImmediate(resolve))
+    return {
+      id: contactId,
+      name: EXPECTED_CONTACT_NAME,
+    } as PUPPET.payloads.Contact
+  })
+
+  const contactList = await Promise.all(
+    Array.from({ length: TOTAL }, () => wechaty.Contact.find({ id: EXPECTED_CONTACT_ID })),
+  )
+
+  t.equal(contactList.length, TOTAL, `should resolve all ${TOTAL} find() calls`)
+  t.ok(contactList.every(contact => contact && contact.id === EXPECTED_CONTACT_ID), 'should return the same contact for every call')
+  t.equal(contactList[0]!.name(), EXPECTED_CONTACT_NAME, 'should load payload')
+  t.equal(contactPayloadSpy.withArgs(EXPECTED_CONTACT_ID).callCount, 1, 'should call contactPayload once')
+
+  await wechaty.stop()
+})
+
+test('Contact.find({id}) retries contactPayload after a failed load', async t => {
+  const EXPECTED_CONTACT_ID   = 'retry-contact-id'
+  const EXPECTED_CONTACT_NAME = 'retry-contact'
+
+  const sandbox = sinon.createSandbox()
+
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+
+  wechaty.on('error', () => {})
+
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  let targetCallCount = 0
+  const contactPayloadStub = sandbox.stub(puppet, 'contactPayload').callsFake(async (contactId: string) => {
+    if (contactId !== EXPECTED_CONTACT_ID) {
+      return { id: contactId, name: contactId } as PUPPET.payloads.Contact
+    }
+
+    targetCallCount++
+    if (targetCallCount === 1) {
+      throw new Error('contactPayload failed')
+    }
+
+    await new Promise(resolve => setImmediate(resolve))
+    return {
+      id: contactId,
+      name: EXPECTED_CONTACT_NAME,
+    } as PUPPET.payloads.Contact
+  })
+
+  const first = await wechaty.Contact.find({ id: EXPECTED_CONTACT_ID })
+  t.equal(first, undefined, 'should return undefined when the first load fails')
+
+  const second = await wechaty.Contact.find({ id: EXPECTED_CONTACT_ID })
+  if (!second) {
+    throw new Error('should find the contact after retry')
+  }
+  t.equal(second.name(), EXPECTED_CONTACT_NAME, 'should load payload on retry')
+  t.equal(
+    contactPayloadStub.withArgs(EXPECTED_CONTACT_ID).callCount,
+    2,
+    'should issue a fresh contactPayload on retry',
+  )
+
+  await wechaty.stop()
+})
+
+test('Contact.ready(true) does not merge with normal loads', async t => {
+  const EXPECTED_CONTACT_ID = 'force-contact-id'
+
+  const defer = <T>(): { promise: Promise<T>, resolve: (value: T) => void } => {
+    let resolveFn!: (value: T) => void
+    const promise = new Promise<T>(resolve => {
+      resolveFn = resolve
+    })
+    return { promise, resolve: resolveFn }
+  }
+  const normalPayload = defer<PUPPET.payloads.Contact>()
+  const forcedPayload = defer<PUPPET.payloads.Contact>()
+
+  const sandbox = sinon.createSandbox()
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+  await wechaty.start()
+
+  const contactPayloadStub = sandbox.stub(puppet, 'contactPayload')
+  contactPayloadStub.onFirstCall().returns(normalPayload.promise)
+  contactPayloadStub.onSecondCall().returns(forcedPayload.promise)
+
+  const contact = (wechaty.Contact as any).load(EXPECTED_CONTACT_ID) as ContactImpl
+  const normalReady = contact.ready()
+  const forcedReady = contact.ready(true)
+  t.equal(contactPayloadStub.callCount, 2, 'forced ready should issue an independent contactPayload')
+
+  normalPayload.resolve({ id: EXPECTED_CONTACT_ID, name: 'normal-name' } as PUPPET.payloads.Contact)
+  await normalReady
+  forcedPayload.resolve({ id: EXPECTED_CONTACT_ID, name: 'forced-name' } as PUPPET.payloads.Contact)
+  await forcedReady
+
+  t.equal(contact.name(), 'forced-name', 'should finish the forced load')
+  await wechaty.stop()
+})
+
+test('Contact.find returns a ready contact without waiting for a failed forced refresh', async t => {
+  const EXPECTED_CONTACT_ID = 'cached-force-contact-id'
+  let rejectForced!: (reason: Error) => void
+  const forcedPayload = new Promise<PUPPET.payloads.Contact>((_resolve, reject) => {
+    rejectForced = reject
+  })
+
+  const sandbox = sinon.createSandbox()
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+  const errorSpy = sinon.spy()
+  wechaty.on('error', errorSpy)
+  t.teardown(() => wechaty.stop())
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  let targetCallCount = 0
+  const contactPayloadStub = sandbox.stub(puppet, 'contactPayload').callsFake((contactId: string) => {
+    if (contactId !== EXPECTED_CONTACT_ID) {
+      return Promise.resolve({ id: contactId, name: contactId } as PUPPET.payloads.Contact)
+    }
+
+    targetCallCount++
+    if (targetCallCount === 1) {
+      return Promise.resolve({ id: EXPECTED_CONTACT_ID, name: 'cached-name' } as PUPPET.payloads.Contact)
+    }
+    return forcedPayload
+  })
+
+  const initialContact = await wechaty.Contact.find({ id: EXPECTED_CONTACT_ID })
+  if (!initialContact) {
+    throw new Error('should load the initial contact')
+  }
+
+  const forcedReady = (initialContact as ContactImpl).ready(true)
+  const forcedResult = forcedReady.then(() => undefined, error => error as Error)
+  t.equal(contactPayloadStub.withArgs(EXPECTED_CONTACT_ID).callCount, 2, 'forced refresh should start immediately')
+
+  const timeout = new Promise<never>((_resolve, reject) => {
+    setImmediate(() => reject(new Error('cached Contact.find should not wait for forced refresh')))
+  })
+  const cachedContact = await Promise.race([
+    wechaty.Contact.find({ id: EXPECTED_CONTACT_ID }),
+    timeout,
+  ])
+
+  t.equal(cachedContact, initialContact, 'should return the cached contact immediately')
+  t.equal(errorSpy.callCount, 0, 'cached find should not emit an error')
+  t.equal(contactPayloadStub.withArgs(EXPECTED_CONTACT_ID).callCount, 2, 'cached find should not issue another request')
+
+  rejectForced(new Error('forced refresh failed'))
+  const forcedError = await forcedResult
+  t.equal(forcedError?.message, 'forced refresh failed', 'should propagate the forced refresh failure')
+  t.equal(errorSpy.callCount, 1, 'only the forced refresh should emit an error')
+})
+
 test('ProtectedProperties', async t => {
   type NotExistInWechaty = Exclude<ContactProtectedProperty, keyof ContactImpl>
   type NotExistTest = NotExistInWechaty extends never ? true : false
