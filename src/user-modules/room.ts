@@ -452,7 +452,14 @@ class RoomMixin extends MixinBase implements SayableSayer {
     }
 
     if (this.readyPromise) {
-      return this.readyPromise
+      try {
+        await this.readyPromise
+      } catch (e) {
+        if (!this.isReady()) {
+          throw e
+        }
+      }
+      return
     }
 
     if (this.isReady()) {
