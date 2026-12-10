@@ -640,6 +640,114 @@ test('Room.find returns a ready room without waiting for a failed forced refresh
   t.equal(forcedError?.message, 'forced refresh failed', 'should propagate the forced refresh failure')
 })
 
+test('Room.find({id}) returns ready room to concurrent waiter when roomMemberList fails after roomPayload resolves', async t => {
+  const EXPECTED_ROOM_ID    = 'member-list-fail-room-id'
+  const EXPECTED_ROOM_TOPIC = 'ready-topic'
+
+  let rejectMemberList!: (reason: Error) => void
+  const memberListPromise = new Promise<string[]>((_resolve, reject) => {
+    rejectMemberList = reject
+  })
+  let notifyMemberListCalled!: () => void
+  const memberListCalled = new Promise<void>(resolve => {
+    notifyMemberListCalled = resolve
+  })
+
+  const sandbox = sinon.createSandbox()
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+  const errorSpy = sinon.spy()
+  wechaty.on('error', errorSpy)
+  t.teardown(() => wechaty.stop())
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  const roomPayloadStub = sandbox.stub(puppet, 'roomPayload').resolves({
+    id: EXPECTED_ROOM_ID,
+    topic: EXPECTED_ROOM_TOPIC,
+    memberIdList: [] as string[],
+    adminIdList: [] as string[],
+  } as PUPPET.payloads.Room)
+  const roomMemberListStub = sandbox.stub(puppet, 'roomMemberList').callsFake(() => {
+    notifyMemberListCalled()
+    return memberListPromise
+  })
+
+  const firstFind = wechaty.Room.find({ id: EXPECTED_ROOM_ID })
+  await memberListCalled
+
+  const secondFind = wechaty.Room.find({ id: EXPECTED_ROOM_ID })
+  t.equal(roomPayloadStub.callCount, 1, 'concurrent waiter should not trigger a second roomPayload')
+  t.equal(roomMemberListStub.callCount, 1, 'concurrent waiter should not trigger a second roomMemberList')
+
+  rejectMemberList(new Error('roomMemberList failed'))
+  const [ firstRoom, secondRoom ] = await Promise.all([ firstFind, secondFind ])
+
+  t.equal(firstRoom, undefined, 'initiator find should return undefined when roomMemberList fails')
+  t.equal(errorSpy.callCount, 1, 'only initiator find should emit an error')
+  t.ok(secondRoom, 'concurrent waiter find should still return the ready room')
+  t.equal(secondRoom?.id, EXPECTED_ROOM_ID, 'concurrent waiter should receive the target room')
+  t.equal(await secondRoom?.topic(), EXPECTED_ROOM_TOPIC, 'concurrent waiter should read the loaded payload')
+  t.equal(roomPayloadStub.callCount, 1, 'should call roomPayload only once')
+  t.equal(roomMemberListStub.callCount, 1, 'should call roomMemberList only once')
+
+  const thirdRoom = await wechaty.Room.find({ id: EXPECTED_ROOM_ID })
+  t.equal(thirdRoom, secondRoom, 'subsequent find should return the cached ready room')
+  t.equal(roomPayloadStub.callCount, 1, 'subsequent find should not call roomPayload again')
+  t.equal(roomMemberListStub.callCount, 1, 'subsequent find should not call roomMemberList again')
+})
+
+test('Room.find({id}) fails all concurrent waiters when roomPayload rejects and retries on next call', async t => {
+  const EXPECTED_ROOM_ID    = 'payload-fail-concurrent-room-id'
+  const EXPECTED_ROOM_TOPIC = 'recovered-topic'
+
+  let rejectPayload!: (reason: Error) => void
+  const firstPayloadPromise = new Promise<PUPPET.payloads.Room>((_resolve, reject) => {
+    rejectPayload = reject
+  })
+
+  const sandbox = sinon.createSandbox()
+  const puppet = new PuppetMock() as any
+  const wechaty = WechatyBuilder.build({ puppet })
+  const errorSpy = sinon.spy()
+  wechaty.on('error', errorSpy)
+  t.teardown(() => wechaty.stop())
+  await wechaty.start()
+
+  const bot = puppet.mocker.createContact({ name: 'bot' })
+  await puppet.mocker.login(bot)
+
+  const roomPayloadStub = sandbox.stub(puppet, 'roomPayload')
+  roomPayloadStub.onFirstCall().returns(firstPayloadPromise)
+  roomPayloadStub.onSecondCall().resolves({
+    id: EXPECTED_ROOM_ID,
+    topic: EXPECTED_ROOM_TOPIC,
+    memberIdList: [] as string[],
+    adminIdList: [] as string[],
+  } as PUPPET.payloads.Room)
+  sandbox.stub(puppet, 'roomMemberList').resolves([])
+
+  const concurrentFinds = Promise.all([
+    wechaty.Room.find({ id: EXPECTED_ROOM_ID }),
+    wechaty.Room.find({ id: EXPECTED_ROOM_ID }),
+    wechaty.Room.find({ id: EXPECTED_ROOM_ID }),
+  ])
+  t.equal(roomPayloadStub.callCount, 1, 'concurrent calls should share the first roomPayload request')
+
+  rejectPayload(new Error('roomPayload failed'))
+  const results = await concurrentFinds
+
+  t.same(results, [ undefined, undefined, undefined ], 'initiator and all concurrent waiters should fail when roomPayload rejects')
+  t.equal(errorSpy.callCount, 3, 'every failed find call should emit an error')
+
+  const recoveredRoom = await wechaty.Room.find({ id: EXPECTED_ROOM_ID })
+  t.ok(recoveredRoom, 'next find should retry and return the room')
+  t.equal(await recoveredRoom?.topic(), EXPECTED_ROOM_TOPIC, 'retry should load the room payload')
+  t.equal(roomPayloadStub.callCount, 2, 'retry should issue a second roomPayload request')
+})
+
 test('ProtectedProperties', async t => {
   type NotExistInWechaty = Exclude<RoomProtectedProperty, keyof RoomImpl>
   type NotExistTest = NotExistInWechaty extends never ? true : false
