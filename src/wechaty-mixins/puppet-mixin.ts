@@ -710,10 +710,10 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                   break
                 }
                 case PUPPET.types.TagEvent.TagDelete: {
-                  const deletedTagPromises = payload.idList.map(id => this.Tag.find({ id }))
-                  const deletedTags = await Promise.all(deletedTagPromises)
+                  // Deleted tags may no longer be readable. Keep the Tag[] contract
+                  // without fetching details or retaining deleted IDs in the pool.
+                  const deletedTags = payload.idList.map(id => new this.Tag(id))
                   this.emit('tag', payload.type, deletedTags, date)
-                  // TODO: bind tag-delete to tag instance
                   break
                 }
                 case PUPPET.types.TagEvent.TagRename: {
