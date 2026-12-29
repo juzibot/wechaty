@@ -35,6 +35,7 @@ import type { GErrorMixin } from './gerror-mixin.js'
 import type { IoMixin }     from './io-mixin.js'
 import { checkUntilChanged } from '../pure-functions/retry-policy.js'
 import { ScanType } from '@juzi/wechaty-puppet/types'
+import { resetTagReads } from '../user-modules/tag-lookup.js'
 
 const PUPPET_MEMORY_NAME = 'puppet'
 
@@ -87,6 +88,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
     }
 
     __resetAuth (stopped: boolean): void {
+      this.__resetTagReads()
       this.__authGeneration.abort()
       this.__authGeneration = new AbortController()
       this.__authStopped = stopped
@@ -96,11 +98,18 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
       this.__readyState.inactive(true)
     }
 
+    __resetTagReads (): void {
+      resetTagReads(this)
+      this.__wechatifiedTag?.pool.clear()
+      this.__wechatifiedTagGroup?.pool.clear()
+    }
+
     __assertAuthCurrent (signal: AbortSignal, stopped: boolean): void {
       if (signal.aborted || stopped) throw new Error('Authentication projection cancelled')
     }
 
     __enqueueAuth (event: 'login' | 'logout', contactId: string, data?: string): Promise<void> {
+      this.__resetTagReads()
       const signal = this.__authGeneration.signal
       const stopped = this.__authStopped
       const sequence = ++this.__authSequence
@@ -1164,6 +1173,7 @@ type ProtectedPropertyPuppetMixin =
   | '__readyPending'
   | '__clearReady'
   | '__resetAuth'
+  | '__resetTagReads'
   | '__enqueueAuth'
   | '__assertAuthCurrent'
   | '__projectLogout'

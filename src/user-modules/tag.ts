@@ -31,6 +31,7 @@ import {
 }                     from '../user-mixins/wechatify.js'
 import type { ContactInterface } from './contact.js'
 import type { TagGroupInterface } from './tag-group.js'
+import { guardTagSession, mapTagBatch, readTagPayload } from './tag-lookup.js'
 
 const MixinBase = wechatifyMixin(
   poolifyMixin(
@@ -76,6 +77,7 @@ class TagMixin extends MixinBase {
 
   static async list (): Promise<TagInterface[]> {
     this.log.verbose('Tag', 'list()')
+    const checkSession = guardTagSession(this.wechaty)
 
     const tagIdList = await this.wechaty.puppet.tagTagList()
 
@@ -83,6 +85,7 @@ class TagMixin extends MixinBase {
     let totalErrorCount = 0
     const totalErrorThreshold = Math.round(tagIdList.length / 5)
     const idToTag = async (id: string) => {
+      checkSession()
       if (!this.wechaty.isLoggedIn) {
         throw new Error('wechaty not logged in')
       }
@@ -111,6 +114,7 @@ class TagMixin extends MixinBase {
       }
     }
 
+    checkSession()
     return tagList
   }
 
@@ -122,8 +126,8 @@ class TagMixin extends MixinBase {
 
       try {
         await tag.ready()
-      } catch (e) {
-        this.wechaty.emitError(e)
+      } catch {
+        // The shared read has already reported the error.
         return undefined
       }
       return tag
@@ -148,19 +152,16 @@ class TagMixin extends MixinBase {
     const resultSet = new Set<TagInterface>()
 
     if (filterIdList.length) {
-      const tags = filterIdList.map(i => {
-        assert(i, 'Should not be undefined')
-        return (this.wechaty.Tag as any as typeof TagImpl).load(i)
-      })
-
       try {
-        await Promise.all(tags.map(i => i.ready()))
-      } catch (e) {
-        this.wechaty.emitError(e)
+        const tags = await mapTagBatch(this.wechaty, filterIdList, async id => {
+          assert(id, 'Should not be undefined')
+          const tag = (this.wechaty.Tag as any as typeof TagImpl).load(id)
+          await tag.ready()
+          return tag
+        })
+        for (const tag of tags) resultSet.add(tag)
+      } catch {
         return undefined
-      }
-      for (const tag of tags) {
-        resultSet.add(tag)
       }
     }
 
@@ -190,7 +191,6 @@ class TagMixin extends MixinBase {
    * await tag.sync()
    */
   async sync (): Promise<void> {
-    await this.wechaty.puppet.tagPayloadDirty(this.id)
     await this.ready(true)
   }
 
@@ -214,22 +214,7 @@ class TagMixin extends MixinBase {
   ): Promise<void> {
     this.log.silly('Tag', 'ready() @ %s with Tag key="%s"', this.wechaty.puppet, this.id)
 
-    if (!forceSync && this.isReady()) { // already ready
-      this.log.silly('Tag', 'ready() isReady() true')
-      return
-    }
-
-    try {
-      this.payload = await this.wechaty.puppet.tagPayload(this.id)
-
-    } catch (e) {
-      this.wechaty.emitError(e)
-      this.log.verbose('Tag', 'ready() this.wechaty.puppet.tagPayload(%s) exception: %s',
-        this.id,
-        (e as Error).message,
-      )
-      throw e
-    }
+    await readTagPayload(this, 'tag', forceSync)
   }
 
   async contactList (): Promise<ContactInterface[]> {

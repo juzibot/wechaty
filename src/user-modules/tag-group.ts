@@ -29,6 +29,7 @@ import {
   wechatifyMixin,
 } from '../user-mixins/wechatify.js'
 import type { TagInterface } from './tag.js'
+import { guardTagSession, readTagPayload, TagReadCancelled } from './tag-lookup.js'
 
 const MixinBase = wechatifyMixin(
   poolifyMixin(
@@ -62,6 +63,7 @@ class TagGroupMixin extends MixinBase {
 
   static async list (): Promise<TagGroupInterface[]> {
     this.log.verbose('TagGroup', 'list()')
+    const checkSession = guardTagSession(this.wechaty)
 
     try {
       const tagGroupIds = await this.wechaty.puppet.tagGroupList()
@@ -70,6 +72,7 @@ class TagGroupMixin extends MixinBase {
       let totalErrorCount = 0
       const totalErrorThreshold = Math.round(tagGroupIds.length / 5)
       const idToTagGroup = async (id: string) => {
+        checkSession()
         if (!this.wechaty.isLoggedIn) {
           throw new Error('wechaty not logged in')
         }
@@ -98,9 +101,11 @@ class TagGroupMixin extends MixinBase {
         }
       }
 
+      checkSession()
       return tagGroupList
 
     } catch (e) {
+      if (e instanceof TagReadCancelled) throw e
       this.wechaty.emitError(e)
       this.log.error('TagGroup', 'list() exception: %s', (e as Error).message)
       return []
@@ -167,8 +172,8 @@ class TagGroupMixin extends MixinBase {
 
       try {
         await tagGroup.ready()
-      } catch (e) {
-        this.wechaty.emitError(e)
+      } catch {
+        // The shared read has already reported the error.
         return undefined
       }
       return tagGroup
@@ -193,7 +198,6 @@ class TagGroupMixin extends MixinBase {
    * await tagGroup.sync()
    */
   async sync (): Promise<void> {
-    await this.wechaty.puppet.tagGroupPayloadDirty(this.id)
     await this.ready(true)
   }
 
@@ -217,21 +221,7 @@ class TagGroupMixin extends MixinBase {
   ): Promise<void> {
     this.log.silly('TagGroup', 'ready() @ %s with TagGroup="%s"', this.wechaty.puppet, this.id)
 
-    if (!forceSync && this.isReady()) { // already ready
-      this.log.silly('TagGroup', 'ready() isReady() true')
-      return
-    }
-
-    try {
-      this.payload = await this.wechaty.puppet.tagGroupPayload(this.id)
-    } catch (e) {
-      this.wechaty.emitError(e)
-      this.log.verbose('TagGroup', 'ready() this.wechaty.puppet.tagGroupPayload(%s) exception: %s',
-        this.id,
-        (e as Error).message,
-      )
-      throw e
-    }
+    await readTagPayload(this, 'group', forceSync)
   }
 
   override toString () {
