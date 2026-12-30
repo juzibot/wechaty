@@ -44,7 +44,6 @@ import type {
   SayOptionsObject,
 }                                     from '../sayable/mod.js'
 import { stringifyFilter }            from '../helper-functions/stringify-filter.js'
-import { mapTagBatch, TagReadCancelled } from './tag-lookup.js'
 
 import type { MessageInterface }  from './message.js'
 import type { TagInterface }      from './tag.js'
@@ -831,10 +830,10 @@ class ContactMixin extends MixinBase implements SayableSayer {
     try {
       const tagPayloadList = this.payload?.tags || []
 
-      const tagList = await mapTagBatch(this.wechaty, tagPayloadList, id => this.wechaty.Tag.find({ id }))
+      const tagListPromises = tagPayloadList.map(tagId => this.wechaty.Tag.find({ id: tagId }))
+      const tagList = await Promise.all(tagListPromises)
       return tagList.filter(tag => !!tag) as TagInterface[]
     } catch (e) {
-      if (e instanceof TagReadCancelled) return []
       this.wechaty.emitError(e)
       this.log.error('Contact', 'tags() exception: %s', (e as Error).message)
       return []
