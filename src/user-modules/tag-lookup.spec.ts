@@ -247,7 +247,8 @@ test('an invalidated reply cannot mask newer tag and group names while sync is p
   await setImmediate()
   t.same([ tags.callCount, groups.callCount ], [ 3, 3 ])
   old.release()
-  t.same((await cold).map(item => item?.name()), [ 'old', 'old' ], 'earlier callers still get their result')
+  const snapshots = await cold
+  t.same(snapshots.map(item => item?.name()), [ 'old', 'old' ], 'earlier callers still get their result')
   t.same([ tag.isReady(), group.isReady() ], [ false, false ], 'old data stays out of the pool')
   newer.release()
   t.same((await current).map(item => item?.name()), [ 'current', 'current' ])
@@ -255,6 +256,58 @@ test('an invalidated reply cannot mask newer tag and group names while sync is p
   t.same((await syncing).map(result => result.status), [ 'fulfilled', 'rejected' ])
   t.same((await find()).map(item => item?.name()), [ 'current', 'current' ])
   t.same([ tags.callCount, groups.callCount ], [ 3, 3 ], 'no retry or extra read')
+
+  tags.resolves({ id: 'a', name: 'renamed tag', type })
+  groups.resolves({ id: 'a', name: 'renamed group', type })
+  await Promise.all(snapshots.map(item => item!.sync()))
+  const renamed = [ 'renamed tag', 'renamed group' ]
+  t.same(snapshots.map(item => item?.name()), renamed)
+  t.same((await find()).map(item => item?.name()), renamed, 'sync on a snapshot updates the pool')
+  t.same([ tags.callCount, groups.callCount ], [ 4, 4 ], 'one read per explicit sync')
+
+  // Resolve both refreshes in the same turn, with the pool's reply last.
+  tags.onCall(4).resolves({ id: 'a', name: 'first reply', type })
+  tags.onCall(5).resolves({ id: 'a', name: 'last reply', type })
+  await Promise.all([ snapshots[0]!.sync(), tag.sync() ])
+  t.equal((await bot.Tag.find({ id: 'a' }))?.name(), 'last reply')
+})
+
+test('a failed snapshot sync or a reply from a previous session cannot change the pool', async t => {
+  const bot = await startBot(t.teardown.bind(t))
+  bot.on('error', () => {})
+  const refresh = gate()
+  const read = sinon.stub(bot.puppet, 'tagPayload').callsFake(async id => {
+    await setImmediate()
+    return { id, name: 'old', type }
+  })
+  read.onSecondCall().callsFake(async id => {
+    await refresh.blocked
+    return { id, name: 'current', type }
+  })
+  sinon.stub(bot.puppet, 'tagPayloadDirty').resolves()
+  const cold = bot.Tag.find({ id: 'a' })
+  const tag = bot.Tag.pool.get('a')!
+  const syncing = tag.sync()
+  const snapshot = (await cold)!
+  refresh.release()
+  await syncing
+  t.not(snapshot, tag)
+
+  read.rejects(new Error('offline'))
+  await t.rejects(snapshot.sync(), /offline/)
+  t.equal(tag.name(), 'current')
+
+  const delayed = gate()
+  read.callsFake(async id => {
+    await delayed.blocked
+    return { id, name: 'late', type }
+  })
+  const retry = snapshot.sync()
+  await setImmediate()
+  bot.puppet.emit('logout', { contactId: 'bot', data: 'logout' })
+  delayed.release()
+  await retry
+  t.equal(tag.name(), 'current')
 })
 
 test('a shared invalidated reply cannot populate a replacement pool entry', async t => {

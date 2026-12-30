@@ -44,6 +44,35 @@ function readsFor (bot: object): Map<string, PendingRead> {
   return reads
 }
 
+// A snapshot stays private until its caller explicitly refreshes it.
+function createSnapshot (target: Target, kind: 'tag' | 'group', session: Map<string, PendingRead>) {
+  const { wechaty, id } = target
+  const Tag = kind === 'tag' ? wechaty.Tag : wechaty.TagGroup
+  const snapshot = new Tag(id)
+  const checkSession = () => {
+    if (sessions.get(wechaty) !== session) throw new Error('Tag sync cancelled by session change')
+  }
+  snapshot.sync = async () => {
+    checkSession()
+    const pooled = Tag.pool.get(id)
+    if (kind === 'tag') await wechaty.puppet.tagPayloadDirty(id)
+    else await wechaty.puppet.tagGroupPayloadDirty(id)
+    checkSession()
+    forgetTagRead(snapshot, kind)
+    try {
+      snapshot.payload = kind === 'tag' ? await wechaty.puppet.tagPayload(id) : await wechaty.puppet.tagGroupPayload(id)
+    } catch (error) {
+      wechaty.emitError(error)
+      throw error
+    }
+    // Commit both values in the same turn so a later pool refresh wins.
+    if (pooled && sessions.get(wechaty) === session && Tag.pool.get(id) === pooled) {
+      pooled.payload = snapshot.payload
+    }
+  }
+  return snapshot
+}
+
 export function readTagPayload (target: TagInterface, kind: 'tag'): Promise<TagInterface>
 export function readTagPayload (target: TagGroupInterface, kind: 'group'): Promise<TagGroupInterface>
 export function readTagPayload (target: Target, kind: 'tag' | 'group'): Promise<Target> {
@@ -71,7 +100,7 @@ export function readTagPayload (target: Target, kind: 'tag' | 'group'): Promise<
       // An earlier caller still gets its result without waiting for sync or
       // publishing a stale name to later callers. Only load() enters the pool.
       if (read.invalidated) {
-        const snapshot = kind === 'tag' ? new wechaty.Tag(id) : new wechaty.TagGroup(id)
+        const snapshot = createSnapshot(target, kind, session)
         snapshot.payload = payload
         return snapshot
       }
