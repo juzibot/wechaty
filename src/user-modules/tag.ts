@@ -123,7 +123,7 @@ class TagMixin extends MixinBase {
 
       try {
         if (filter.skipPending || tag.isReady()) await tag.ready()
-        else await readTagPayload(tag, 'tag')
+        else return await readTagPayload(tag, 'tag')
       } catch {
         // The read reports a lookup error once.
         return undefined

@@ -172,6 +172,25 @@ test('lists do not inherit a failing contact lookup for the same ID', async t =>
   t.same((await lists).map(list => list.map(item => item.id)), [ [ 'a' ], [ 'a' ] ])
 })
 
+test('a group keeps all its tags when an overlapping ordinary lookup fails', async t => {
+  const bot = await startBot(t.teardown.bind(t))
+  const { blocked, release } = gate()
+  bot.on('error', () => {})
+  bot.puppet.tagGroupTagList = async () => [ 'a', 'b' ]
+  const read = sinon.stub(bot.puppet, 'tagPayload').callsFake(async id => ({ id, name: id, type }))
+  read.onFirstCall().callsFake(async () => {
+    await blocked
+    throw new Error('ordinary lookup failed')
+  })
+  const cold = bot.Tag.find({ id: 'a' })
+  const list = new bot.TagGroup('group').tags()
+  await setImmediate()
+  t.equal(read.callCount, 3, 'both group members are read before the ordinary lookup finishes')
+  release()
+  t.equal(await cold, undefined)
+  t.same((await list).map(tag => tag.id).sort(), [ 'a', 'b' ])
+})
+
 test('rename and delete events do not queue behind a stalled ordinary read', async t => {
   const bot = await startBot(t.teardown.bind(t))
   const { blocked, release } = gate()
@@ -193,11 +212,16 @@ test('rename and delete events do not queue behind a stalled ordinary read', asy
   t.equal((await cold)?.name(), 'new')
 })
 
-test('ordinary reads after invalidation cannot rejoin pre-refresh lookups', async t => {
+test('an invalidated reply cannot mask newer tag and group names while sync is pending', async t => {
   const bot = await startBot(t.teardown.bind(t))
+  bot.on('error', () => {})
   const old = gate()
   const refresh = gate()
-  const lookup = async (id: string) => ({ id, name: 'current', type })
+  const newer = gate()
+  const lookup = async (id: string) => {
+    await newer.blocked
+    return { id, name: 'current', type }
+  }
   const tags = sinon.stub(bot.puppet, 'tagPayload').callsFake(lookup)
   const groups = sinon.stub(bot.puppet, 'tagGroupPayload').callsFake(lookup)
   for (const read of [ tags, groups ]) {
@@ -207,6 +231,7 @@ test('ordinary reads after invalidation cannot rejoin pre-refresh lookups', asyn
     })
     read.onSecondCall().callsFake(async id => {
       await refresh.blocked
+      if (read === groups) throw new Error('failed group refresh')
       return lookup(id)
     })
   }
@@ -214,13 +239,48 @@ test('ordinary reads after invalidation cannot rejoin pre-refresh lookups', asyn
   sinon.stub(bot.puppet, 'tagGroupPayloadDirty').resolves()
   const find = () => Promise.all([ bot.Tag.find({ id: 'a' }), bot.TagGroup.find({ id: 'a' }) ])
   const cold = find()
-  const syncing = Promise.all([ bot.Tag.pool.get('a')!.sync(), bot.TagGroup.pool.get('a')!.sync() ])
+  const tag = bot.Tag.pool.get('a')!
+  const group = bot.TagGroup.pool.get('a')!
+  const syncing = Promise.allSettled([ tag.sync(), group.sync() ])
   await setImmediate()
   const current = find()
   await setImmediate()
   t.same([ tags.callCount, groups.callCount ], [ 3, 3 ])
-  refresh.release()
   old.release()
-  await Promise.all([ cold, syncing ])
+  t.same((await cold).map(item => item?.name()), [ 'old', 'old' ], 'earlier callers still get their result')
+  t.same([ tag.isReady(), group.isReady() ], [ false, false ], 'old data stays out of the pool')
+  newer.release()
   t.same((await current).map(item => item?.name()), [ 'current', 'current' ])
+  refresh.release()
+  t.same((await syncing).map(result => result.status), [ 'fulfilled', 'rejected' ])
+  t.same((await find()).map(item => item?.name()), [ 'current', 'current' ])
+  t.same([ tags.callCount, groups.callCount ], [ 3, 3 ], 'no retry or extra read')
+})
+
+test('a shared invalidated reply cannot populate a replacement pool entry', async t => {
+  const bot = await startBot(t.teardown.bind(t))
+  const old = gate()
+  const refresh = gate()
+  const read = sinon.stub(bot.puppet, 'tagPayload').callsFake(async id => {
+    await refresh.blocked
+    return { id, name: 'current', type }
+  })
+  read.onFirstCall().callsFake(async id => {
+    await old.blocked
+    return { id, name: 'old', type }
+  })
+  sinon.stub(bot.puppet, 'tagPayloadDirty').resolves()
+  const first = bot.Tag.find({ id: 'a' })
+  bot.Tag.pool.delete('a')
+  const second = bot.Tag.find({ id: 'a' })
+  const replacement = bot.Tag.pool.get('a')!
+  const syncing = replacement.sync()
+  await setImmediate()
+  t.equal(read.callCount, 2)
+  old.release()
+  t.same((await Promise.all([ first, second ])).map(item => item?.name()), [ 'old', 'old' ])
+  t.equal(replacement.isReady(), false)
+  refresh.release()
+  await syncing
+  t.equal(replacement.name(), 'current')
 })

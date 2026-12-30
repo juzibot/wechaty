@@ -139,7 +139,7 @@ class TagGroupMixin extends MixinBase {
     try {
       const tagIdList = await this.wechaty.puppet.tagGroupTagList(this.id)
 
-      const idToTag = async (tagId: string) => this.wechaty.Tag.find({ id: tagId }).catch(e => this.wechaty.emitError(e))
+      const idToTag = async (tagId: string) => this.wechaty.Tag.find({ id: tagId, skipPending: true }).catch(e => this.wechaty.emitError(e))
 
       const CONCURRENCY = 17
       const tagIterator = concurrencyExecuter(CONCURRENCY)(idToTag)(tagIdList)
@@ -168,7 +168,7 @@ class TagGroupMixin extends MixinBase {
 
       try {
         if (filter.skipPending || tagGroup.isReady()) await tagGroup.ready()
-        else await readTagPayload(tagGroup, 'group')
+        else return await readTagPayload(tagGroup, 'group')
       } catch {
         // The read reports a lookup error once.
         return undefined
