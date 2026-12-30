@@ -60,6 +60,7 @@ type WechatyEventListenerRoomTopic          = (room: RoomInterface, newTopic: st
 type WechatyEventListenerRoomAnnounce       = (room: RoomInterface, newAnnounce: string, changer?: ContactInterface, oldAnnounce?: string, date?: Date) => void | Promise<void>
 type WechatyEventListenerScan               = (qrcode: string, status: PUPPET.types.ScanStatus, data: string, type: PUPPET.types.ScanType, createDate: Date, expireDate?: Date) => void | Promise<void>
 type WechatyEventListenerStartStop          = () => void | Promise<void>
+/** TagDelete delivers ID-only tags. The deleted tag's details may no longer be available. */
 type WechatyEventListenerTag                = (type: PUPPET.types.TagEvent, list: TagInterface[], date?: Date) => void | Promise<void>
 type WechatyEventListenerTagGroup           = (type: PUPPET.types.TagGroupEvent, list: TagGroupInterface[], date?: Date) => void | Promise<void>
 type WechatyEventListenerPostComment        = (comment: PostInterface, post: PostInterface) => void | Promise<void>
