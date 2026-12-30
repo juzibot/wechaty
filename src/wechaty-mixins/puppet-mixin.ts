@@ -752,14 +752,17 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                   break
                 }
                 case PUPPET.types.TagEvent.TagRename: {
+                  // On a cache miss find() may already read the new name. Only
+                  // retry against a name that was cached before this lookup.
+                  const oldNames = new Map(payload.idList.map(id => [ id, this.Tag.pool.get(id)?.name() ]))
                   const renamedTagPromises = payload.idList.map(id => this.Tag.find({ id }))
                   const renamedTags = (await Promise.all(renamedTagPromises)).filter(tag => !!tag) as TagInterface[]
                   await Promise.all(renamedTags.map(async tag => {
-                    const oldName = tag.name()
+                    const oldName = oldNames.get(tag.id)
                     const result = await checkUntilChanged(PUPPET_PAYLOAD_SYNC_GAP, PUPPET_PAYLOAD_SYNC_MAX_RETRY, async () => {
                       if (signal.aborted) return true
                       await tag.sync()
-                      return tag.name() === oldName
+                      return !oldName || tag.name() !== oldName
                     })
                     if (!result) {
                       this.log.warn('WechatyPuppetMixin', 'tagRenameEvent still get old name after %s retries for tag %s', PUPPET_PAYLOAD_SYNC_MAX_RETRY, tag.id)

@@ -4,6 +4,7 @@ import { sinon, test } from 'tstest'
 import * as PUPPET from '@juzi/wechaty-puppet'
 import { PuppetMock } from '@juzi/wechaty-puppet-mock'
 
+import { PUPPET_PAYLOAD_SYNC_GAP } from '../config.js'
 import { WechatyBuilder } from '../wechaty-builder.js'
 import type { TagInterface } from '../user-modules/mod.js'
 
@@ -109,6 +110,44 @@ test('overlapping tag batches stay ordered without delaying unrelated tags', asy
   t.same(events, [ 'TagDelete:c', 'TagCreate:a', 'TagDelete:b,a,b', 'TagCreate:b' ])
   t.equal(tagPayload.callCount, 2)
 })
+
+for (const { scenario, cached, delayed } of [
+  { scenario: 'first sync returns the new name', cached: true, delayed: false },
+  { scenario: 'no cached name and find already sees the new name', cached: false, delayed: false },
+  { scenario: 'first sync still returns the cached name', cached: true, delayed: true },
+]) {
+  test(`TagRename followed by a bulk delete when ${scenario}`, async t => {
+    const { puppet, tagPayload, wechaty } = await fixture()
+    t.teardown(async () => { await wechaty.stop() })
+    const clock = sinon.useFakeTimers({ toFake: [ 'setTimeout', 'clearTimeout' ] })
+    t.teardown((): void => { clock.restore() })
+    const id = '1'
+    const ids = Array.from({ length: 2984 }, (_, i) => String(i))
+    if (cached) await wechaty.Tag.find({ id })
+    tagPayload.resetHistory()
+    const dirty = sinon.stub(puppet, 'tagPayloadDirty').resolves()
+    const updated = { id, name: 'updated', type: PUPPET.types.Tag.Corporation }
+    tagPayload.resolves(updated)
+    if (delayed) tagPayload.onFirstCall().resolves({ ...updated, name: 'original' })
+
+    const events: PUPPET.types.TagEvent[] = []
+    wechaty.on('tag', (type, tags) => {
+      events.push(type)
+      if (type === TagRename) t.equal(tags[0]?.name(), 'updated')
+      if (type === TagDelete) t.same(tags.map(tag => tag.id), ids)
+    })
+    puppet.emit('tag', { type: TagRename, idList: [ id ], timestamp: 1 })
+    puppet.emit('tag', { type: TagDelete, idList: ids, timestamp: 2 })
+    await flush()
+    if (delayed) {
+      t.same(events, [], 'wait for the name to change before delivering either event')
+      await clock.tickAsync(PUPPET_PAYLOAD_SYNC_GAP)
+    }
+    t.same(events, [ TagRename, TagDelete ], 'no extra retry interval after a successful sync')
+    t.equal(dirty.callCount, delayed ? 2 : 1, 'only retry a stale cached name')
+    t.equal(tagPayload.callCount, dirty.callCount + (cached ? 0 : 1), 'deletion performs no lookups')
+  })
+}
 
 test('a failed rename releases the following delete and reports the error', async t => {
   const { puppet, wechaty } = await fixture()
