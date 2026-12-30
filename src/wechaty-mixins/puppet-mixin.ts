@@ -35,6 +35,7 @@ import type { GErrorMixin } from './gerror-mixin.js'
 import type { IoMixin }     from './io-mixin.js'
 import { checkUntilChanged } from '../pure-functions/retry-policy.js'
 import { ScanType } from '@juzi/wechaty-puppet/types'
+import { resetTagReads } from '../user-modules/tag-lookup.js'
 
 const PUPPET_MEMORY_NAME = 'puppet'
 
@@ -88,6 +89,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
     }
 
     __resetAuth (stopped: boolean): void {
+      resetTagReads(this)
       this.__authGeneration.abort()
       this.__authGeneration = new AbortController()
       this.__authStopped = stopped
@@ -135,6 +137,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
     }
 
     __enqueueAuth (event: 'login' | 'logout', contactId: string, data?: string): Promise<void> {
+      resetTagReads(this)
       const signal = this.__authGeneration.signal
       const stopped = this.__authStopped
       const sequence = ++this.__authSequence
@@ -738,7 +741,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
               const date = timestampToDate(payload.timestamp)
               switch (payload.type) {
                 case PUPPET.types.TagEvent.TagCreate: {
-                  const newTagPromises = payload.idList.map(id => this.Tag.find({ id }))
+                  const newTagPromises = payload.idList.map(id => this.Tag.find({ id, skipPending: true }))
                   const newTags = await Promise.all(newTagPromises)
                   if (signal.aborted) return
                   this.emit('tag', payload.type, newTags, date)
@@ -755,7 +758,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                   // On a cache miss find() may already read the new name. Only
                   // retry against a name that was cached before this lookup.
                   const oldNames = new Map(payload.idList.map(id => [ id, this.Tag.pool.get(id)?.name() ]))
-                  const renamedTagPromises = payload.idList.map(id => this.Tag.find({ id }))
+                  const renamedTagPromises = payload.idList.map(id => this.Tag.find({ id, skipPending: true }))
                   const renamedTags = (await Promise.all(renamedTagPromises)).filter(tag => !!tag) as TagInterface[]
                   await Promise.all(renamedTags.map(async tag => {
                     const oldName = oldNames.get(tag.id)
@@ -785,7 +788,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
               switch (payload.type) {
                 case PUPPET.types.TagGroupEvent.TagGroupCreate: {
                   const newTagGroupPromises = payload.idList.map(id =>
-                    this.TagGroup.find({ id }),
+                    this.TagGroup.find({ id, skipPending: true }),
                   )
                   const newTagGroups = await Promise.all(newTagGroupPromises)
                   this.emit('tag-group', payload.type, newTagGroups, date)
@@ -793,7 +796,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                 }
                 case PUPPET.types.TagGroupEvent.TagGroupDelete: {
                   const deletedTagGroupPromises = payload.idList.map(id =>
-                    this.TagGroup.find({ id }),
+                    this.TagGroup.find({ id, skipPending: true }),
                   )
                   const deletedTagGroups = await Promise.all(deletedTagGroupPromises)
                   this.emit('tag-group', payload.type, deletedTagGroups, date)
@@ -802,7 +805,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                 }
                 case PUPPET.types.TagGroupEvent.TagGroupRename: {
                   const renamedTagGroupPromises = payload.idList.map(id =>
-                    this.TagGroup.find({ id }),
+                    this.TagGroup.find({ id, skipPending: true }),
                   )
                   const renamedTagGroups = (await Promise.all(renamedTagGroupPromises)) as TagGroupInterface[]
                   await Promise.all(renamedTagGroups.map(async tagGroup => {

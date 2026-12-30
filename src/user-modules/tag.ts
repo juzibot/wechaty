@@ -23,6 +23,7 @@ import type { TagQueryFilter } from '@juzi/wechaty-puppet/dist/esm/src/schemas/t
 import type { Constructor } from 'clone-class'
 import { concurrencyExecuter } from 'rx-queue'
 import { poolifyMixin } from '../user-mixins/poolify.js'
+import { forgetTagRead, readTagPayload } from './tag-lookup.js'
 
 import assert from 'assert'
 import { validationMixin } from '../user-mixins/validation.js'
@@ -86,7 +87,7 @@ class TagMixin extends MixinBase {
       if (!this.wechaty.isLoggedIn) {
         throw new Error('wechaty not logged in')
       }
-      const result = this.find({ id }).catch(e => {
+      const result = this.find({ id, skipPending: true }).catch(e => {
         this.wechaty.emitError(e)
         continuousErrorCount++
         totalErrorCount++
@@ -114,16 +115,17 @@ class TagMixin extends MixinBase {
     return tagList
   }
 
-  static async find (filter: TagQueryFilter): Promise<TagInterface | undefined> {
+  static async find (filter: TagQueryFilter & { skipPending?: boolean }): Promise<TagInterface | undefined> {
     this.log.silly('Tag', 'find(%s)', JSON.stringify(filter))
 
     if (filter.id) {
       const tag = (this.wechaty.Tag as any as typeof TagImpl).load(filter.id)
 
       try {
-        await tag.ready()
-      } catch (e) {
-        this.wechaty.emitError(e)
+        if (filter.skipPending || tag.isReady()) await tag.ready()
+        else return await readTagPayload(tag, 'tag')
+      } catch {
+        // The read reports a lookup error once.
         return undefined
       }
       return tag
@@ -191,6 +193,7 @@ class TagMixin extends MixinBase {
    */
   async sync (): Promise<void> {
     await this.wechaty.puppet.tagPayloadDirty(this.id)
+    forgetTagRead(this, 'tag')
     await this.ready(true)
   }
 
@@ -261,7 +264,7 @@ class TagMixin extends MixinBase {
         const filter : PUPPET.filters.Tag = {
           id: tagInfoList[0]?.id,
         }
-        const newTag = await this.find(filter)
+        const newTag = await this.find({ ...filter, skipPending: true })
         return newTag
       }
     } catch (e) {
@@ -323,7 +326,7 @@ class TagMixin extends MixinBase {
         const filter : PUPPET.filters.Tag = {
           id: tagInfoList[0]?.id,
         }
-        const newTag = await this.find(filter)
+        const newTag = await this.find({ ...filter, skipPending: true })
         return newTag
       }
     } catch (e) {

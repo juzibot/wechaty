@@ -23,6 +23,7 @@ import type { TagGroupQueryFilter } from '@juzi/wechaty-puppet/dist/esm/src/sche
 import type { Constructor } from 'clone-class'
 import { concurrencyExecuter } from 'rx-queue'
 import { poolifyMixin } from '../user-mixins/poolify.js'
+import { forgetTagRead, readTagPayload } from './tag-lookup.js'
 
 import { validationMixin } from '../user-mixins/validation.js'
 import {
@@ -73,7 +74,7 @@ class TagGroupMixin extends MixinBase {
         if (!this.wechaty.isLoggedIn) {
           throw new Error('wechaty not logged in')
         }
-        const result = this.find({ id }).catch(e => {
+        const result = this.find({ id, skipPending: true }).catch(e => {
           this.wechaty.emitError(e)
           continuousErrorCount++
           totalErrorCount++
@@ -113,7 +114,7 @@ class TagGroupMixin extends MixinBase {
     try {
       const groupId = await this.wechaty.puppet.tagGroupAdd(name)
       if (groupId) {
-        const newTagGroup = await this.find({ id: groupId })
+        const newTagGroup = await this.find({ id: groupId, skipPending: true })
         return newTagGroup
       }
     } catch (e) {
@@ -138,7 +139,7 @@ class TagGroupMixin extends MixinBase {
     try {
       const tagIdList = await this.wechaty.puppet.tagGroupTagList(this.id)
 
-      const idToTag = async (tagId: string) => this.wechaty.Tag.find({ id: tagId }).catch(e => this.wechaty.emitError(e))
+      const idToTag = async (tagId: string) => this.wechaty.Tag.find({ id: tagId, skipPending: true }).catch(e => this.wechaty.emitError(e))
 
       const CONCURRENCY = 17
       const tagIterator = concurrencyExecuter(CONCURRENCY)(idToTag)(tagIdList)
@@ -159,16 +160,17 @@ class TagGroupMixin extends MixinBase {
 
   }
 
-  static async find (filter: TagGroupQueryFilter): Promise<TagGroupInterface | undefined> {
+  static async find (filter: TagGroupQueryFilter & { skipPending?: boolean }): Promise<TagGroupInterface | undefined> {
     this.log.silly('TagGroup', 'find(%s)', JSON.stringify(filter))
 
     if (filter.id) {
       const tagGroup = (this.wechaty.TagGroup as any as typeof TagGroupImpl).load(filter.id)
 
       try {
-        await tagGroup.ready()
-      } catch (e) {
-        this.wechaty.emitError(e)
+        if (filter.skipPending || tagGroup.isReady()) await tagGroup.ready()
+        else return await readTagPayload(tagGroup, 'group')
+      } catch {
+        // The read reports a lookup error once.
         return undefined
       }
       return tagGroup
@@ -194,6 +196,7 @@ class TagGroupMixin extends MixinBase {
    */
   async sync (): Promise<void> {
     await this.wechaty.puppet.tagGroupPayloadDirty(this.id)
+    forgetTagRead(this, 'group')
     await this.ready(true)
   }
 
