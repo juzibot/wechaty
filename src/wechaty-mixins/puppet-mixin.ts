@@ -72,6 +72,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
 
     __authGeneration = new AbortController()
     __authTail: Promise<void> = Promise.resolve()
+    __tagTails = new Map<string, Promise<void>>()
     __authStopped = false
     __authSequence = 0
     __projectedAuthSequence = 0
@@ -91,6 +92,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
       this.__authGeneration = new AbortController()
       this.__authStopped = stopped
       this.__authTail = Promise.resolve()
+      this.__tagTails.clear()
       this.__clearReady(new Error('Ready projection cancelled'))
       this.__loginIndicator.value(false)
       this.__readyState.inactive(true)
@@ -98,6 +100,38 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
 
     __assertAuthCurrent (signal: AbortSignal, stopped: boolean): void {
       if (signal.aborted || stopped) throw new Error('Authentication projection cancelled')
+    }
+
+    __enqueueTag (
+      event: PUPPET.payloads.EventTag,
+      dispatch: (payload: PUPPET.payloads.EventTag, signal: AbortSignal) => Promise<void>,
+    ): Promise<void> {
+      const signal = this.__authGeneration.signal
+      // Dispatch and cleanup must use the same IDs even if the producer reuses its array.
+      const ids = event.idList.slice()
+      const payload = { ...event, idList: ids }
+      // Each batch emits once. Wait only for earlier batches sharing a tag ID.
+      const previous = new Set<Promise<void>>()
+      for (const id of ids) {
+        const pending = this.__tagTails.get(id)
+        if (pending) previous.add(pending)
+      }
+
+      // Register the entire batch before dispatch starts, including on a cache hit.
+      const delivery = Promise.all(previous).then(() =>
+        signal.aborted || this.__authStopped ? undefined : dispatch(payload, signal),
+      )
+      const release = (): void => {
+        for (const id of ids) {
+          if (this.__tagTails.get(id) === tail) this.__tagTails.delete(id)
+        }
+      }
+      // A failed lookup must not block a subsequent deletion. Preserve the
+      // original rejection for the puppet's listener drain.
+      const tail = delivery.then(release, release)
+      for (const id of ids) this.__tagTails.set(id, tail)
+      this.__observeProjection(delivery, signal)
+      return delivery
     }
 
     __enqueueAuth (event: 'login' | 'logout', contactId: string, data?: string): Promise<void> {
@@ -700,12 +734,13 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
             break
 
           case 'tag':
-            puppet.on('tag', async payload => {
+            puppet.on('tag', event => this.__enqueueTag(event, async (payload, signal) => {
               const date = timestampToDate(payload.timestamp)
               switch (payload.type) {
                 case PUPPET.types.TagEvent.TagCreate: {
                   const newTagPromises = payload.idList.map(id => this.Tag.find({ id }))
                   const newTags = await Promise.all(newTagPromises)
+                  if (signal.aborted) return
                   this.emit('tag', payload.type, newTags, date)
                   break
                 }
@@ -722,6 +757,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                   await Promise.all(renamedTags.map(async tag => {
                     const oldName = tag.name()
                     const result = await checkUntilChanged(PUPPET_PAYLOAD_SYNC_GAP, PUPPET_PAYLOAD_SYNC_MAX_RETRY, async () => {
+                      if (signal.aborted) return true
                       await tag.sync()
                       return tag.name() === oldName
                     })
@@ -729,6 +765,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                       this.log.warn('WechatyPuppetMixin', 'tagRenameEvent still get old name after %s retries for tag %s', PUPPET_PAYLOAD_SYNC_MAX_RETRY, tag.id)
                     }
                   }))
+                  if (signal.aborted) return
                   this.emit('tag', payload.type, renamedTags, date)
                   // TODO: bind tag-rename to tag instance
                   break
@@ -736,7 +773,7 @@ const puppetMixin = <MixinBase extends WechatifyUserModuleMixin & GErrorMixin & 
                 default:
                   throw new Error('tagEventType ' + payload.type + ' unsupported!')
               }
-            })
+            }))
             break
 
           case 'tag-group':
@@ -1156,6 +1193,8 @@ type PuppetMixin = ReturnType<typeof puppetMixin>
 type ProtectedPropertyPuppetMixin =
   | '__authGeneration'
   | '__authTail'
+  | '__tagTails'
+  | '__enqueueTag'
   | '__authStopped'
   | '__authSequence'
   | '__projectedAuthSequence'
